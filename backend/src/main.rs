@@ -111,12 +111,16 @@ async fn ensure_indexes(db: &Database) -> anyhow::Result<()> {
         .create_index(
             IndexModel::builder()
                 .keys(doc! { "sso_sub": 1 })
-                .options(IndexOptions::builder().unique(true).build())
+                .options(
+                    IndexOptions::builder()
+                        .unique(true)
+                        .partial_filter_expression(doc! {
+                            "sso_sub": { "$type": "string" }
+                        })
+                        .build(),
+                )
                 .build(),
         )
-        .await?;
-    db.collection::<User>("users")
-        .create_index(IndexModel::builder().keys(doc! { "email": 1 }).build())
         .await?;
 
     db.collection::<TraeAccount>("accounts")

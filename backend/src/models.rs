@@ -8,6 +8,7 @@ pub fn now_ms() -> i64 {
 pub struct User {
     #[serde(rename = "_id")]
     pub id: String,
+    #[serde(default)]
     pub sso_sub: String,
     pub email: String,
     pub name: Option<String>,

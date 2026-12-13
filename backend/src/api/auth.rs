@@ -74,22 +74,39 @@ pub async fn sso_callback(
 
     let sso_user = token_response.user;
     let users: Collection<User> = state.db.collection("users");
-    let existing = users.find_one(doc! { "sso_sub": &sso_user.sub }).await?;
+    let existing = match users.find_one(doc! { "sso_sub": &sso_user.sub }).await? {
+        Some(user) => Some(user),
+        // 兼容改造前的本地账号：首次统一登录时按邮箱认领
+        None => {
+            users
+                .find_one(doc! {
+                    "email": &sso_user.email,
+                    "sso_sub": { "$exists": false },
+                })
+                .await?
+        }
+    };
 
     let user = match existing {
         Some(mut user) => {
-            if user.email != sso_user.email || user.name.as_deref() != Some(&sso_user.name) {
+            let needs_update = user.sso_sub != sso_user.sub
+                || user.email != sso_user.email
+                || user.name.as_deref() != Some(sso_user.name.as_str());
+            if needs_update {
                 users
                     .update_one(
                         doc! { "_id": &user.id },
                         doc! {
                             "$set": {
+                                "sso_sub": &sso_user.sub,
                                 "email": &sso_user.email,
                                 "name": &sso_user.name,
-                            }
+                            },
+                            "$unset": { "password_hash": "" },
                         },
                     )
                     .await?;
+                user.sso_sub = sso_user.sub.clone();
                 user.email = sso_user.email.clone();
                 user.name = Some(sso_user.name.clone());
             }
@@ -103,8 +120,17 @@ pub async fn sso_callback(
                 name: Some(sso_user.name.clone()),
                 created_at: now_ms(),
             };
-            users.insert_one(&created).await?;
-            created
+            match users.insert_one(&created).await {
+                Ok(_) => created,
+                // 并发首登时可能已被另一请求写入
+                Err(error) => match users
+                    .find_one(doc! { "sso_sub": &sso_user.sub })
+                    .await?
+                {
+                    Some(user) => user,
+                    None => return Err(error.into()),
+                },
+            }
         }
     };
 
