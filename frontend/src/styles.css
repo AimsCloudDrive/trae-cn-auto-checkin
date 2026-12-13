@@ -360,6 +360,20 @@ th {
   color: var(--muted);
 }
 
+.auth-card button {
+  padding: 10px 14px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: var(--brand);
+  color: #ffffff;
+  font-weight: 500;
+}
+
+.auth-card button:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .centered {
   min-height: 100vh;
   display: grid;

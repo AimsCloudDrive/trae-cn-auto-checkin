@@ -8,8 +8,9 @@ pub fn now_ms() -> i64 {
 pub struct User {
     #[serde(rename = "_id")]
     pub id: String,
+    pub sso_sub: String,
     pub email: String,
-    pub password_hash: String,
+    pub name: Option<String>,
     pub created_at: i64,
 }
 
@@ -163,15 +164,16 @@ impl From<TaskRun> for RunView {
 }
 
 #[derive(Debug, Deserialize)]
-pub struct RegisterInput {
-    pub email: String,
-    pub password: String,
+pub struct SsoCallbackInput {
+    pub code: String,
+    pub code_verifier: String,
 }
 
-#[derive(Debug, Deserialize)]
-pub struct LoginInput {
-    pub email: String,
-    pub password: String,
+#[derive(Debug, Serialize)]
+pub struct SsoConfigResponse {
+    pub issuer: String,
+    pub client_id: String,
+    pub redirect_uri: String,
 }
 
 #[derive(Debug, Serialize)]

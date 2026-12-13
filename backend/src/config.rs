@@ -19,6 +19,10 @@ pub struct Config {
     pub smtp_password: String,
     pub smtp_from: String,
     pub smtp_tls: bool,
+    pub sso_issuer: String,
+    pub sso_client_id: String,
+    pub sso_client_secret: String,
+    pub sso_redirect_uri: String,
 }
 
 fn required(name: &str) -> Result<String> {
@@ -83,6 +87,13 @@ impl Config {
             smtp_password: optional("SMTP_PASSWORD", ""),
             smtp_from,
             smtp_tls: optional("SMTP_TLS", "true") != "false",
+            sso_issuer: required("SSO_ISSUER")?.trim_end_matches('/').to_string(),
+            sso_client_id: required("SSO_CLIENT_ID")?,
+            sso_client_secret: required("SSO_CLIENT_SECRET")?,
+            sso_redirect_uri: optional(
+                "SSO_REDIRECT_URI",
+                "http://localhost:5173/auth/callback",
+            ),
         })
     }
 }

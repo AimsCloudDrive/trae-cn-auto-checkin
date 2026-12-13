@@ -1,4 +1,4 @@
-import type { Account, AuthResponse, Run, Task } from "./types";
+import type { Account, AuthResponse, Run, SsoConfig, Task } from "./types";
 
 const TOKEN_KEY = "trae_checkin_token";
 
@@ -38,20 +38,17 @@ async function request<T>(
 }
 
 export const api = {
-  register(email: string, password: string) {
-    return request<AuthResponse>("/auth/register", "", {
-      method: "POST",
-      body: JSON.stringify({ email, password }),
-    });
+  ssoConfig() {
+    return request<SsoConfig>("/auth/sso/config", "");
   },
-  login(email: string, password: string) {
-    return request<AuthResponse>("/auth/login", "", {
+  ssoCallback(code: string, codeVerifier: string) {
+    return request<AuthResponse>("/auth/sso/callback", "", {
       method: "POST",
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ code, code_verifier: codeVerifier }),
     });
   },
   me(token: string) {
-    return request<{ email: string }>("/auth/me", token);
+    return request<{ email: string; name: string | null }>("/auth/me", token);
   },
   accounts(token: string) {
     return request<Account[]>("/accounts", token);

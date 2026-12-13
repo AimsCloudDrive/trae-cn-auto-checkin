@@ -41,3 +41,9 @@ export type AuthResponse = {
   token: string;
   email: string;
 };
+
+export type SsoConfig = {
+  issuer: string;
+  client_id: string;
+  redirect_uri: string;
+};

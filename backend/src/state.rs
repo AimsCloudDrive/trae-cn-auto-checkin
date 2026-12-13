@@ -10,4 +10,5 @@ pub struct AppState {
     pub cfg: Arc<Config>,
     pub mailer: Arc<Mailer>,
     pub trae: Arc<TraeClient>,
+    pub http: reqwest::Client,
 }

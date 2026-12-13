@@ -1,4 +1,4 @@
-import { FormEvent, useCallback, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, getToken, setToken } from "./api";
 import type { Account, Run, Task } from "./types";
 
@@ -36,15 +36,32 @@ function emailText(status: string): string {
   return status;
 }
 
+const SSO_VERIFIER_KEY = "trae_checkin_sso_verifier";
+const SSO_STATE_KEY = "trae_checkin_sso_state";
+
+function base64Url(bytes: Uint8Array): string {
+  let binary = "";
+  bytes.forEach((byte) => {
+    binary += String.fromCharCode(byte);
+  });
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+async function createPkce(): Promise<{ verifier: string; challenge: string }> {
+  const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+  return { verifier, challenge: base64Url(new Uint8Array(digest)) };
+}
+
 export default function App() {
   const [token, setTokenValue] = useState(getToken());
   const [ready, setReady] = useState(!token);
   const [email, setEmail] = useState("");
 
-  const [mode, setMode] = useState<"login" | "register">("login");
-  const [authEmail, setAuthEmail] = useState("");
-  const [authPassword, setAuthPassword] = useState("");
-  const [authBusy, setAuthBusy] = useState(false);
+  const [ssoBusy, setSsoBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [callbackState, setCallbackState] = useState<"idle" | "running" | "failed">("idle");
+  const callbackStarted = useRef(false);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -80,6 +97,79 @@ export default function App() {
     setRuns([]);
     setReady(true);
   }, []);
+
+  const ssoLogout = useCallback(async () => {
+    logout();
+    try {
+      const config = await api.ssoConfig();
+      const target = `${config.issuer}/oauth/logout?client_id=${encodeURIComponent(
+        config.client_id,
+      )}&post_logout_redirect_uri=${encodeURIComponent(window.location.origin)}`;
+      window.location.assign(target);
+    } catch {
+      // 门户不可用时只退出本地会话
+    }
+  }, [logout]);
+
+  useEffect(() => {
+    if (window.location.pathname !== "/auth/callback") return;
+    if (callbackStarted.current) return;
+    callbackStarted.current = true;
+    setCallbackState("running");
+
+    const params = new URLSearchParams(window.location.search);
+    const code = params.get("code") ?? "";
+    const returnedState = params.get("state") ?? "";
+    const verifier = sessionStorage.getItem(SSO_VERIFIER_KEY) ?? "";
+    const expectedState = sessionStorage.getItem(SSO_STATE_KEY) ?? "";
+    sessionStorage.removeItem(SSO_VERIFIER_KEY);
+    sessionStorage.removeItem(SSO_STATE_KEY);
+
+    if (!code || !verifier || returnedState !== expectedState) {
+      setAuthError("登录回调参数无效，请重新登录");
+      setCallbackState("failed");
+      return;
+    }
+
+    (async () => {
+      try {
+        const result = await api.ssoCallback(code, verifier);
+        setToken(result.token);
+        setTokenValue(result.token);
+        setEmail(result.email);
+        window.history.replaceState({}, "", "/");
+        setCallbackState("idle");
+      } catch (err) {
+        setAuthError((err as Error).message);
+        setCallbackState("failed");
+      }
+    })();
+  }, []);
+
+  async function startSsoLogin() {
+    setAuthError("");
+    setSsoBusy(true);
+    try {
+      const config = await api.ssoConfig();
+      const { verifier, challenge } = await createPkce();
+      const state = base64Url(crypto.getRandomValues(new Uint8Array(16)));
+      sessionStorage.setItem(SSO_VERIFIER_KEY, verifier);
+      sessionStorage.setItem(SSO_STATE_KEY, state);
+
+      const params = new URLSearchParams({
+        response_type: "code",
+        client_id: config.client_id,
+        redirect_uri: config.redirect_uri,
+        state,
+        code_challenge: challenge,
+        code_challenge_method: "S256",
+      });
+      window.location.assign(`${config.issuer}/oauth/authorize?${params.toString()}`);
+    } catch (err) {
+      setAuthError((err as Error).message);
+      setSsoBusy(false);
+    }
+  }
 
   const loadAll = useCallback(async (activeToken: string) => {
     const [accountList, taskList, runList] = await Promise.all([
@@ -137,27 +227,6 @@ export default function App() {
       setTaskAccount(accounts[0].id);
     }
   }, [accounts, taskAccount]);
-
-  async function handleAuth(event: FormEvent) {
-    event.preventDefault();
-    setError("");
-    setAuthBusy(true);
-    try {
-      const result =
-        mode === "login"
-          ? await api.login(authEmail, authPassword)
-          : await api.register(authEmail, authPassword);
-      setReady(false);
-      setToken(result.token);
-      setTokenValue(result.token);
-      setEmail(result.email);
-      setAuthPassword("");
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setAuthBusy(false);
-    }
-  }
 
   async function handleAccount(event: FormEvent) {
     event.preventDefault();
@@ -274,6 +343,10 @@ export default function App() {
     }
   }
 
+  if (callbackState === "running") {
+    return <div className="auth-wrap muted">正在完成统一登录…</div>;
+  }
+
   if (!ready) {
     return <div className="centered muted">加载中…</div>;
   }
@@ -281,45 +354,15 @@ export default function App() {
   if (!token) {
     return (
       <div className="auth-wrap">
-        <form className="auth-card" onSubmit={handleAuth}>
+        <div className="auth-card">
           <h1>Trae 签到控制台</h1>
           <p className="muted">多账号、独立时间、邮件通知</p>
-          {error && <div className="alert">{error}</div>}
-          <label>
-            邮箱
-            <input
-              type="email"
-              value={authEmail}
-              onChange={(event) => setAuthEmail(event.target.value)}
-              placeholder="you@example.com"
-              required
-            />
-          </label>
-          <label>
-            密码
-            <input
-              type="password"
-              value={authPassword}
-              onChange={(event) => setAuthPassword(event.target.value)}
-              placeholder={mode === "register" ? "至少 8 位" : "••••••••"}
-              minLength={8}
-              required
-            />
-          </label>
-          <button type="submit" disabled={authBusy}>
-            {authBusy ? "处理中…" : mode === "login" ? "登录" : "注册"}
+          {authError && <div className="alert">{authError}</div>}
+          <p className="muted small">使用 AIMS 统一账号登录，无需在此单独注册。</p>
+          <button type="button" onClick={startSsoLogin} disabled={ssoBusy}>
+            {ssoBusy ? "正在跳转…" : "使用统一账号登录"}
           </button>
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              setMode(mode === "login" ? "register" : "login");
-              setError("");
-            }}
-          >
-            {mode === "login" ? "没有账号？注册" : "已有账号？登录"}
-          </button>
-        </form>
+        </div>
       </div>
     );
   }
@@ -331,7 +374,7 @@ export default function App() {
           <div className="brand">Trae 签到控制台</div>
           <div className="muted small">{email}</div>
         </div>
-        <button className="ghost" onClick={logout}>
+        <button className="ghost" onClick={ssoLogout}>
           退出
         </button>
       </header>

@@ -1,71 +1,124 @@
 use crate::auth as security;
 use crate::auth::AuthUser;
 use crate::error::ApiError;
-use crate::models::{now_ms, AuthResponse, LoginInput, RegisterInput, User};
+use crate::models::{now_ms, AuthResponse, SsoCallbackInput, SsoConfigResponse, User};
 use crate::state::AppState;
 use axum::extract::{Extension, State};
 use axum::Json;
 use mongodb::bson::doc;
 use mongodb::Collection;
+use serde::Deserialize;
+use serde_json::json;
 use uuid::Uuid;
 
-fn valid_email(email: &str) -> bool {
-    let email = email.trim();
-    email.len() >= 5 && email.contains('@') && !email.starts_with('@') && !email.ends_with('@')
+#[derive(Debug, Deserialize)]
+struct SsoUser {
+    sub: String,
+    email: String,
+    #[serde(default)]
+    name: String,
 }
 
-pub async fn register(
+#[derive(Debug, Deserialize)]
+struct SsoTokenResponse {
+    access_token: String,
+    user: SsoUser,
+}
+
+/// 前端需要的接入参数，全部为公开信息。
+pub async fn sso_config(State(state): State<AppState>) -> Json<SsoConfigResponse> {
+    Json(SsoConfigResponse {
+        issuer: state.cfg.sso_issuer.clone(),
+        client_id: state.cfg.sso_client_id.clone(),
+        redirect_uri: state.cfg.sso_redirect_uri.clone(),
+    })
+}
+
+/// 用授权码向统一登录门户换取 access token，再签发本站会话 JWT。
+pub async fn sso_callback(
     State(state): State<AppState>,
-    Json(input): Json<RegisterInput>,
+    Json(input): Json<SsoCallbackInput>,
 ) -> Result<Json<AuthResponse>, ApiError> {
-    let email = input.email.trim().to_lowercase();
-    if !valid_email(&email) {
-        return Err(ApiError::BadRequest("邮箱格式不正确".to_string()));
-    }
-    if input.password.chars().count() < 8 {
-        return Err(ApiError::BadRequest("密码至少 8 位".to_string()));
+    if input.code.trim().is_empty() || input.code_verifier.trim().is_empty() {
+        return Err(ApiError::BadRequest("登录回调参数不完整".to_string()));
     }
 
+    let url = format!("{}/oauth/token", state.cfg.sso_issuer);
+    let body = json!({
+        "grant_type": "authorization_code",
+        "code": input.code,
+        "code_verifier": input.code_verifier,
+        "redirect_uri": state.cfg.sso_redirect_uri,
+        "client_id": state.cfg.sso_client_id,
+        "client_secret": state.cfg.sso_client_secret,
+    });
+
+    let response = state.http.post(&url).json(&body).send().await?;
+    let status = response.status();
+    let payload: serde_json::Value = response.json().await.unwrap_or_else(|_| json!({}));
+
+    if !status.is_success() {
+        let message = payload
+            .get("error")
+            .and_then(|value| value.as_str())
+            .unwrap_or("统一登录校验失败");
+        return Err(ApiError::BadRequest(message.to_string()));
+    }
+
+    let token_response: SsoTokenResponse = serde_json::from_value(payload)
+        .map_err(|error| ApiError::BadRequest(format!("统一登录返回格式异常: {error}")))?;
+
+    if token_response.access_token.is_empty() || token_response.user.sub.is_empty() {
+        return Err(ApiError::BadRequest("统一登录返回内容不完整".to_string()));
+    }
+
+    let sso_user = token_response.user;
     let users: Collection<User> = state.db.collection("users");
-    if users.find_one(doc! { "email": &email }).await?.is_some() {
-        return Err(ApiError::Conflict("该邮箱已注册".to_string()));
-    }
+    let existing = users.find_one(doc! { "sso_sub": &sso_user.sub }).await?;
 
-    let user = User {
-        id: Uuid::new_v4().to_string(),
-        email: email.clone(),
-        password_hash: security::hash_password(&input.password)
-            .map_err(|error| ApiError::Internal(anyhow::anyhow!(error)))?,
-        created_at: now_ms(),
+    let user = match existing {
+        Some(mut user) => {
+            if user.email != sso_user.email || user.name.as_deref() != Some(&sso_user.name) {
+                users
+                    .update_one(
+                        doc! { "_id": &user.id },
+                        doc! {
+                            "$set": {
+                                "email": &sso_user.email,
+                                "name": &sso_user.name,
+                            }
+                        },
+                    )
+                    .await?;
+                user.email = sso_user.email.clone();
+                user.name = Some(sso_user.name.clone());
+            }
+            user
+        }
+        None => {
+            let created = User {
+                id: Uuid::new_v4().to_string(),
+                sso_sub: sso_user.sub.clone(),
+                email: sso_user.email.clone(),
+                name: Some(sso_user.name.clone()),
+                created_at: now_ms(),
+            };
+            users.insert_one(&created).await?;
+            created
+        }
     };
-    users.insert_one(&user).await?;
 
     let token = security::issue_token(&state.cfg.jwt_secret, &user.id, state.cfg.jwt_ttl_hours)?;
-    Ok(Json(AuthResponse { token, email }))
-}
-
-pub async fn login(
-    State(state): State<AppState>,
-    Json(input): Json<LoginInput>,
-) -> Result<Json<AuthResponse>, ApiError> {
-    let email = input.email.trim().to_lowercase();
-    let users: Collection<User> = state.db.collection("users");
-    let user = users
-        .find_one(doc! { "email": &email })
-        .await?
-        .ok_or(ApiError::Unauthorized)?;
-
-    if !security::verify_password(&input.password, &user.password_hash) {
-        return Err(ApiError::Unauthorized);
-    }
-
-    let token = security::issue_token(&state.cfg.jwt_secret, &user.id, state.cfg.jwt_ttl_hours)?;
-    Ok(Json(AuthResponse { token, email }))
+    Ok(Json(AuthResponse {
+        token,
+        email: user.email,
+    }))
 }
 
 #[derive(serde::Serialize)]
 pub struct MeResponse {
     pub email: String,
+    pub name: Option<String>,
 }
 
 pub async fn me(
@@ -77,5 +130,8 @@ pub async fn me(
         .find_one(doc! { "_id": &user.id })
         .await?
         .ok_or(ApiError::Unauthorized)?;
-    Ok(Json(MeResponse { email: found.email }))
+    Ok(Json(MeResponse {
+        email: found.email,
+        name: found.name,
+    }))
 }

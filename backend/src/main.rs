@@ -47,6 +47,7 @@ async fn main() -> anyhow::Result<()> {
         cfg: Arc::new(cfg),
         mailer,
         trae,
+        http: reqwest::Client::new(),
     };
 
     tokio::spawn(scheduler::run(state.clone()));
@@ -93,8 +94,8 @@ fn build_router(state: AppState) -> Router {
 
     Router::new()
         .route("/api/health", get(health))
-        .route("/api/auth/register", post(api::auth::register))
-        .route("/api/auth/login", post(api::auth::login))
+        .route("/api/auth/sso/config", get(api::auth::sso_config))
+        .route("/api/auth/sso/callback", post(api::auth::sso_callback))
         .merge(protected)
         .layer(cors)
         .layer(TraceLayer::new_for_http())
@@ -109,10 +110,13 @@ async fn ensure_indexes(db: &Database) -> anyhow::Result<()> {
     db.collection::<User>("users")
         .create_index(
             IndexModel::builder()
-                .keys(doc! { "email": 1 })
+                .keys(doc! { "sso_sub": 1 })
                 .options(IndexOptions::builder().unique(true).build())
                 .build(),
         )
+        .await?;
+    db.collection::<User>("users")
+        .create_index(IndexModel::builder().keys(doc! { "email": 1 }).build())
         .await?;
 
     db.collection::<TraeAccount>("accounts")
