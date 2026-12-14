@@ -10,6 +10,19 @@ use mongodb::bson::doc;
 use mongodb::Collection;
 use uuid::Uuid;
 
+/// 浏览器复制出来的 Cookie 常带 "Cookie:" 前缀和换行，这里统一整理成一行。
+fn sanitize_cookie(raw: &str) -> String {
+    let body = raw
+        .strip_prefix("Cookie:")
+        .or_else(|| raw.strip_prefix("cookie:"))
+        .unwrap_or(raw);
+    body.split(['\r', '\n'])
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
@@ -33,16 +46,23 @@ pub async fn create(
     Json(input): Json<AccountInput>,
 ) -> Result<Json<AccountView>, ApiError> {
     let label = input.label.trim();
-    let token = input.token.trim();
     let device_id = input.device_id.trim();
+    let auth_type = if input.auth_type.trim() == "cookie" {
+        "cookie"
+    } else {
+        "jwt"
+    };
+    let secret = if auth_type == "cookie" {
+        sanitize_cookie(input.token.trim())
+    } else {
+        input.token.trim().to_string()
+    };
 
     if label.is_empty() {
         return Err(ApiError::BadRequest("账号名称不能为空".to_string()));
     }
-    if token.is_empty() || device_id.is_empty() {
-        return Err(ApiError::BadRequest(
-            "token 和 device_id 均为必填".to_string(),
-        ));
+    if secret.is_empty() {
+        return Err(ApiError::BadRequest("token 或 Cookie 不能为空".to_string()));
     }
 
     let now = now_ms();
@@ -50,8 +70,9 @@ pub async fn create(
         id: Uuid::new_v4().to_string(),
         user_id: user.id.clone(),
         label: label.to_string(),
-        token_enc: crypto::encrypt(&state.cfg.credential_key, token)?,
+        token_enc: crypto::encrypt(&state.cfg.credential_key, &secret)?,
         device_id_enc: crypto::encrypt(&state.cfg.credential_key, device_id)?,
+        auth_type: auth_type.to_string(),
         trae_user_id: input
             .trae_user_id
             .map(|value| value.trim().to_string())

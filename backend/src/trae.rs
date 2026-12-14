@@ -1,10 +1,15 @@
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE, COOKIE, ORIGIN, REFERER, USER_AGENT,
+};
 use serde_json::{json, Value};
 
 #[derive(Debug, Clone)]
 pub struct Credential {
+    /// JWT token 或浏览器 Cookie 原文。
     pub token: String,
     pub device_id: String,
+    /// jwt（默认）或 cookie。
+    pub auth_type: String,
     pub user_id: Option<String>,
     pub region: Option<String>,
 }
@@ -47,17 +52,37 @@ impl TraeClient {
 
     fn headers(&self, credential: &Credential) -> Result<HeaderMap, TraeError> {
         let mut headers = HeaderMap::new();
-        let auth = HeaderValue::from_str(&format!("Cloud-IDE-JWT {}", credential.token))
-            .map_err(|error| TraeError::Parse(error.to_string()))?;
-        headers.insert(AUTHORIZATION, auth);
+        let cookie_mode = credential.auth_type == "cookie";
+        if cookie_mode {
+            headers.insert(
+                COOKIE,
+                HeaderValue::from_str(&credential.token)
+                    .map_err(|error| TraeError::Parse(error.to_string()))?,
+            );
+            headers.insert(ORIGIN, HeaderValue::from_static("https://www.trae.cn"));
+            headers.insert(REFERER, HeaderValue::from_static("https://www.trae.cn/"));
+            headers.insert(
+                USER_AGENT,
+                HeaderValue::from_static(
+                    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+                     (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36",
+                ),
+            );
+        } else {
+            let auth = HeaderValue::from_str(&format!("Cloud-IDE-JWT {}", credential.token))
+                .map_err(|error| TraeError::Parse(error.to_string()))?;
+            headers.insert(AUTHORIZATION, auth);
+            headers.insert(
+                USER_AGENT,
+                HeaderValue::from_static("trae-checkin-server/0.1"),
+            );
+        }
         headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-        headers.insert(
-            USER_AGENT,
-            HeaderValue::from_static("trae-checkin-server/0.1"),
-        );
-        let device = HeaderValue::from_str(&credential.device_id)
-            .map_err(|error| TraeError::Parse(error.to_string()))?;
-        headers.insert("x-device-id", device);
+        if !credential.device_id.is_empty() {
+            let device = HeaderValue::from_str(&credential.device_id)
+                .map_err(|error| TraeError::Parse(error.to_string()))?;
+            headers.insert("x-device-id", device);
+        }
         if let Some(user_id) = &credential.user_id {
             if let Ok(value) = HeaderValue::from_str(user_id) {
                 headers.insert("x-user-id", value);

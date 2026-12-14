@@ -59,6 +59,7 @@ export const api = {
       label: string;
       token: string;
       device_id: string;
+      auth_type: string;
       trae_user_id?: string;
       region?: string;
     },

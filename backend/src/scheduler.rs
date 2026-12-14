@@ -148,6 +148,11 @@ async fn execute(state: AppState, task: Task) -> anyhow::Result<()> {
                     let credential = Credential {
                         token,
                         device_id,
+                        auth_type: if account.auth_type.is_empty() {
+                            "jwt".to_string()
+                        } else {
+                            account.auth_type.clone()
+                        },
                         user_id: account.trae_user_id.clone(),
                         region: account.region.clone(),
                     };

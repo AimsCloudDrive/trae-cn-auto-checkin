@@ -1,6 +1,7 @@
 export type Account = {
   id: string;
   label: string;
+  auth_type: string;
   trae_user_id: string | null;
   region: string | null;
   status: "active" | "expired" | string;

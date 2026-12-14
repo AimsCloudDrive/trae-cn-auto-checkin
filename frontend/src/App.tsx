@@ -1,5 +1,6 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { api, getToken, setToken } from "./api";
+import { sha256 } from "./sha256";
 import type { Account, Run, Task } from "./types";
 
 const TIMEZONES = [
@@ -47,10 +48,18 @@ function base64Url(bytes: Uint8Array): string {
   return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
 
+async function sha256Digest(data: Uint8Array): Promise<Uint8Array> {
+  const subtle = globalThis.crypto?.subtle;
+  if (subtle) {
+    return new Uint8Array(await subtle.digest("SHA-256", data.buffer as ArrayBuffer));
+  }
+  return sha256(data);
+}
+
 async function createPkce(): Promise<{ verifier: string; challenge: string }> {
   const verifier = base64Url(crypto.getRandomValues(new Uint8Array(32)));
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
-  return { verifier, challenge: base64Url(new Uint8Array(digest)) };
+  const digest = await sha256Digest(new TextEncoder().encode(verifier));
+  return { verifier, challenge: base64Url(digest) };
 }
 
 export default function App() {
@@ -62,6 +71,7 @@ export default function App() {
   const [authError, setAuthError] = useState("");
   const [callbackState, setCallbackState] = useState<"idle" | "running" | "failed">("idle");
   const callbackStarted = useRef(false);
+  const autoLoginStarted = useRef(false);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -70,6 +80,7 @@ export default function App() {
   const [notice, setNotice] = useState("");
 
   const [accLabel, setAccLabel] = useState("");
+  const [accAuthType, setAccAuthType] = useState<"cookie" | "jwt">("cookie");
   const [accToken, setAccToken] = useState("");
   const [accDevice, setAccDevice] = useState("");
   const [accTraeUser, setAccTraeUser] = useState("");
@@ -145,6 +156,14 @@ export default function App() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    if (!ready || token) return;
+    if (window.location.pathname === "/auth/callback") return;
+    if (autoLoginStarted.current) return;
+    autoLoginStarted.current = true;
+    void startSsoLogin();
+  }, [ready, token]);
 
   async function startSsoLogin() {
     setAuthError("");
@@ -238,6 +257,7 @@ export default function App() {
         label: accLabel.trim(),
         token: accToken.trim(),
         device_id: accDevice.trim(),
+        auth_type: accAuthType,
         trae_user_id: accTraeUser.trim() || undefined,
         region: accRegion.trim() || undefined,
       });
@@ -358,7 +378,9 @@ export default function App() {
           <h1>Trae 签到控制台</h1>
           <p className="muted">多账号、独立时间、邮件通知</p>
           {authError && <div className="alert">{authError}</div>}
-          <p className="muted small">使用 AIMS 统一账号登录，无需在此单独注册。</p>
+          <p className="muted small">
+            {ssoBusy ? "正在跳转 AIMS 统一门户…" : "使用 AIMS 统一账号登录，无需在此单独注册。"}
+          </p>
           <button type="button" onClick={startSsoLogin} disabled={ssoBusy}>
             {ssoBusy ? "正在跳转…" : "使用统一账号登录"}
           </button>
@@ -424,19 +446,31 @@ export default function App() {
               placeholder="备注名，例如：主账号"
               required
             />
+            <select
+              value={accAuthType}
+              onChange={(event) => setAccAuthType(event.target.value as "cookie" | "jwt")}
+            >
+              <option value="cookie">登录方式：网页 Cookie（推荐）</option>
+              <option value="jwt">登录方式：Cloud-IDE-JWT Token</option>
+            </select>
             <textarea
               value={accToken}
               onChange={(event) => setAccToken(event.target.value)}
-              placeholder="Cloud-IDE-JWT token"
-              rows={3}
+              placeholder={
+                accAuthType === "cookie"
+                  ? "粘贴浏览器 Cookie（含 X-Cloudide-Session 或 sessionid 即可）"
+                  : "Cloud-IDE-JWT token"
+              }
+              rows={accAuthType === "cookie" ? 4 : 3}
               required
             />
-            <input
-              value={accDevice}
-              onChange={(event) => setAccDevice(event.target.value)}
-              placeholder="device_id"
-              required
-            />
+            {accAuthType === "jwt" && (
+              <input
+                value={accDevice}
+                onChange={(event) => setAccDevice(event.target.value)}
+                placeholder="device_id（网页端取不到可留空）"
+              />
+            )}
             <div className="row">
               <input
                 value={accTraeUser}
@@ -566,7 +600,17 @@ export default function App() {
           <p className="empty">还没有执行记录。</p>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="runs">
+              <colgroup>
+                <col style={{ width: "152px" }} />
+                <col style={{ width: "96px" }} />
+                <col style={{ width: "112px" }} />
+                <col style={{ width: "100px" }} />
+                <col style={{ width: "64px" }} />
+                <col style={{ width: "72px" }} />
+                <col style={{ width: "80px" }} />
+                <col />
+              </colgroup>
               <thead>
                 <tr>
                   <th>时间</th>
@@ -583,8 +627,12 @@ export default function App() {
                 {runs.map((run) => (
                   <tr key={run.id}>
                     <td className="nowrap">{formatTime(run.started_at)}</td>
-                    <td>{run.task_name}</td>
-                    <td>{run.account_label}</td>
+                    <td className="ellipsis" title={run.task_name}>
+                      {run.task_name}
+                    </td>
+                    <td className="ellipsis" title={run.account_label}>
+                      {run.account_label}
+                    </td>
                     <td>
                       <span
                         className={`chip ${
@@ -600,8 +648,10 @@ export default function App() {
                     </td>
                     <td>{run.credits ?? "-"}</td>
                     <td>{run.balance ?? "-"}</td>
-                    <td className="muted small">{emailText(run.email_status)}</td>
-                    <td className="muted small">{run.message}</td>
+                    <td className="muted small nowrap">{emailText(run.email_status)}</td>
+                    <td className="muted small ellipsis" title={run.message}>
+                      {run.message}
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -23,6 +23,9 @@ pub struct TraeAccount {
     pub label: String,
     pub token_enc: String,
     pub device_id_enc: String,
+    /// jwt（默认，Cloud-IDE-JWT）或 cookie（网页版登录态）。
+    #[serde(default)]
+    pub auth_type: String,
     pub trae_user_id: Option<String>,
     pub region: Option<String>,
     pub status: String,
@@ -75,6 +78,7 @@ pub struct TaskRun {
 pub struct AccountView {
     pub id: String,
     pub label: String,
+    pub auth_type: String,
     pub trae_user_id: Option<String>,
     pub region: Option<String>,
     pub status: String,
@@ -87,6 +91,11 @@ impl From<TraeAccount> for AccountView {
         Self {
             id: account.id,
             label: account.label,
+            auth_type: if account.auth_type.is_empty() {
+                "jwt".to_string()
+            } else {
+                account.auth_type
+            },
             trae_user_id: account.trae_user_id,
             region: account.region,
             status: account.status,
@@ -186,8 +195,12 @@ pub struct AuthResponse {
 #[derive(Debug, Deserialize)]
 pub struct AccountInput {
     pub label: String,
+    /// JWT 或浏览器 Cookie 原文，取决于 auth_type。
     pub token: String,
+    #[serde(default)]
     pub device_id: String,
+    #[serde(default)]
+    pub auth_type: String,
     pub trae_user_id: Option<String>,
     pub region: Option<String>,
 }

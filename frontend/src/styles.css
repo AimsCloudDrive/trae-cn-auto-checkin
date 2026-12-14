@@ -325,6 +325,22 @@ th {
   white-space: nowrap;
 }
 
+table.runs {
+  table-layout: fixed;
+  min-width: 840px;
+}
+
+table.runs th,
+table.runs td {
+  white-space: nowrap;
+  vertical-align: middle;
+}
+
+table.runs td.ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 .auth-wrap {
   min-height: 100vh;
   display: grid;
