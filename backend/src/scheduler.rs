@@ -1,3 +1,4 @@
+use crate::audit::{self, AuditEvent};
 use crate::crypto;
 use crate::models::{now_ms, Task, TaskRun, TraeAccount};
 use crate::state::AppState;
@@ -288,6 +289,48 @@ async fn execute(state: AppState, task: Task) -> anyhow::Result<()> {
     tasks
         .update_one(doc! { "_id": &task.id }, doc! { "$set": set })
         .await?;
+
+    if let Some(sso_sub) = audit::sso_sub_for_local_user(&state, &task.user_id).await {
+        let outcome = match status {
+            "success" | "already" | "skipped" => "success",
+            _ => "failure",
+        };
+        let summary: String = message.chars().take(300).collect();
+        let event = AuditEvent::new("task.scheduled_run", outcome)
+            .actor("system", Some(sso_sub.clone()))
+            .target("task", task.id.clone())
+            .detail(serde_json::json!({
+                "task_id": task.id,
+                "task_name": task.name,
+                "run_id": run.id,
+                "trigger": "scheduler",
+                "status": status,
+                "duration_ms": finished_at - started_at,
+                "credits": credits,
+                "balance": balance,
+                "email_status": run.email_status,
+                "message": summary,
+            }));
+        audit::enqueue_best_effort(&state, event).await;
+
+        if !task.notify_emails.is_empty() {
+            let notify_outcome = if run.email_status == "failed" {
+                "failure"
+            } else {
+                "success"
+            };
+            let notify_event = AuditEvent::new("task.notify", notify_outcome)
+                .actor("system", Some(sso_sub))
+                .target("task", task.id.clone())
+                .detail(serde_json::json!({
+                    "task_id": task.id,
+                    "run_id": run.id,
+                    "email_status": run.email_status,
+                    "recipient_count": task.notify_emails.len(),
+                }));
+            audit::enqueue_best_effort(&state, notify_event).await;
+        }
+    }
 
     Ok(())
 }

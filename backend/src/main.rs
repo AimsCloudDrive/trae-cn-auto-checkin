@@ -1,4 +1,5 @@
 mod api;
+mod audit;
 mod auth;
 mod config;
 mod crypto;
@@ -12,9 +13,10 @@ mod trae;
 use crate::auth::require_auth;
 use crate::config::Config;
 use crate::mailer::Mailer;
-use crate::models::{Task, TaskRun, TraeAccount, User};
+use crate::models::{AuditOutbox, Task, TaskRun, TraeAccount, User};
 use crate::state::AppState;
 use crate::trae::TraeClient;
+use axum::extract::State;
 use axum::http::HeaderValue;
 use axum::routing::{delete, get, patch, post, put};
 use axum::{middleware, Json, Router};
@@ -51,6 +53,7 @@ async fn main() -> anyhow::Result<()> {
     };
 
     tokio::spawn(scheduler::run(state.clone()));
+    tokio::spawn(audit::run(state.clone()));
 
     let app = build_router(state.clone());
     let listener = tokio::net::TcpListener::bind(&state.cfg.bind_addr).await?;
@@ -96,14 +99,16 @@ fn build_router(state: AppState) -> Router {
         .route("/api/health", get(health))
         .route("/api/auth/sso/config", get(api::auth::sso_config))
         .route("/api/auth/sso/callback", post(api::auth::sso_callback))
+        .route("/api/auth/sso/refresh", post(api::auth::sso_refresh))
         .merge(protected)
         .layer(cors)
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "ok": true }))
+async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+    let pending = audit::pending_count(&state).await;
+    Json(serde_json::json!({ "ok": true, "audit_outbox_pending": pending }))
 }
 
 async fn ensure_indexes(db: &Database) -> anyhow::Result<()> {
@@ -147,6 +152,18 @@ async fn ensure_indexes(db: &Database) -> anyhow::Result<()> {
         .await?;
     db.collection::<TaskRun>("task_runs")
         .create_index(IndexModel::builder().keys(doc! { "task_id": 1 }).build())
+        .await?;
+
+    let outbox: mongodb::Collection<AuditOutbox> = db.collection("audit_outbox");
+    outbox
+        .create_index(
+            IndexModel::builder()
+                .keys(doc! { "status": 1, "next_retry_at": 1 })
+                .build(),
+        )
+        .await?;
+    outbox
+        .create_index(IndexModel::builder().keys(doc! { "sent_at": 1 }).build())
         .await?;
 
     Ok(())

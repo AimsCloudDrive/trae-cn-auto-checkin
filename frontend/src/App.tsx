@@ -1,5 +1,11 @@
 import { FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { api, getToken, setToken } from "./api";
+import {
+  api,
+  ApiError,
+  clearTokens,
+  hasTokens,
+  setTokensFromResponse,
+} from "./api";
 import { sha256 } from "./sha256";
 import type { Account, Run, Task } from "./types";
 
@@ -63,15 +69,19 @@ async function createPkce(): Promise<{ verifier: string; challenge: string }> {
 }
 
 export default function App() {
-  const [token, setTokenValue] = useState(getToken());
-  const [ready, setReady] = useState(!token);
+  const [authed, setAuthed] = useState(hasTokens());
+  const [loading, setLoading] = useState(hasTokens());
   const [email, setEmail] = useState("");
+  const [denied, setDenied] = useState(false);
 
   const [ssoBusy, setSsoBusy] = useState(false);
   const [authError, setAuthError] = useState("");
-  const [callbackState, setCallbackState] = useState<"idle" | "running" | "failed">("idle");
+  const [callbackState, setCallbackState] = useState<"idle" | "running" | "failed">(
+    window.location.pathname === "/auth/callback" ? "running" : "idle",
+  );
   const callbackStarted = useRef(false);
   const autoLoginStarted = useRef(false);
+  const loggingOutRef = useRef(false);
 
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
@@ -99,18 +109,34 @@ export default function App() {
     window.setTimeout(() => setNotice(""), 3200);
   }, []);
 
-  const logout = useCallback(() => {
-    setToken("");
-    setTokenValue("");
+  const handleAuthError = useCallback((err: unknown) => {
+    if (err instanceof ApiError) {
+      if (err.code === "access_denied" || err.status === 403) {
+        setDenied(true);
+        setAuthError(err.message || "当前账号未开通签到应用访问权限");
+        return;
+      }
+      if (err.status === 401) {
+        clearTokens();
+        setAuthed(false);
+        return;
+      }
+    }
+    setError((err as Error).message);
+  }, []);
+
+  const clearLocal = useCallback(() => {
+    clearTokens();
+    setAuthed(false);
     setEmail("");
     setAccounts([]);
     setTasks([]);
     setRuns([]);
-    setReady(true);
   }, []);
 
   const ssoLogout = useCallback(async () => {
-    logout();
+    loggingOutRef.current = true;
+    clearLocal();
     try {
       const config = await api.ssoConfig();
       const target = `${config.issuer}/oauth/logout?client_id=${encodeURIComponent(
@@ -118,52 +144,10 @@ export default function App() {
       )}&post_logout_redirect_uri=${encodeURIComponent(window.location.origin)}`;
       window.location.assign(target);
     } catch {
-      // 门户不可用时只退出本地会话
+      loggingOutRef.current = false;
+      setAuthError("已退出登录");
     }
-  }, [logout]);
-
-  useEffect(() => {
-    if (window.location.pathname !== "/auth/callback") return;
-    if (callbackStarted.current) return;
-    callbackStarted.current = true;
-    setCallbackState("running");
-
-    const params = new URLSearchParams(window.location.search);
-    const code = params.get("code") ?? "";
-    const returnedState = params.get("state") ?? "";
-    const verifier = sessionStorage.getItem(SSO_VERIFIER_KEY) ?? "";
-    const expectedState = sessionStorage.getItem(SSO_STATE_KEY) ?? "";
-    sessionStorage.removeItem(SSO_VERIFIER_KEY);
-    sessionStorage.removeItem(SSO_STATE_KEY);
-
-    if (!code || !verifier || returnedState !== expectedState) {
-      setAuthError("登录回调参数无效，请重新登录");
-      setCallbackState("failed");
-      return;
-    }
-
-    (async () => {
-      try {
-        const result = await api.ssoCallback(code, verifier);
-        setToken(result.token);
-        setTokenValue(result.token);
-        setEmail(result.email);
-        window.history.replaceState({}, "", "/");
-        setCallbackState("idle");
-      } catch (err) {
-        setAuthError((err as Error).message);
-        setCallbackState("failed");
-      }
-    })();
-  }, []);
-
-  useEffect(() => {
-    if (!ready || token) return;
-    if (window.location.pathname === "/auth/callback") return;
-    if (autoLoginStarted.current) return;
-    autoLoginStarted.current = true;
-    void startSsoLogin();
-  }, [ready, token]);
+  }, [clearLocal]);
 
   async function startSsoLogin() {
     setAuthError("");
@@ -185,57 +169,116 @@ export default function App() {
       });
       window.location.assign(`${config.issuer}/oauth/authorize?${params.toString()}`);
     } catch (err) {
+      autoLoginStarted.current = false;
       setAuthError((err as Error).message);
       setSsoBusy(false);
     }
   }
 
-  const loadAll = useCallback(async (activeToken: string) => {
-    const [accountList, taskList, runList] = await Promise.all([
-      api.accounts(activeToken),
-      api.tasks(activeToken),
-      api.runs(activeToken),
-    ]);
-    setAccounts(accountList);
-    setTasks(taskList);
-    setRuns(runList);
+  async function goPortal() {
+    try {
+      const config = await api.ssoConfig();
+      window.location.assign(config.issuer);
+    } catch (err) {
+      setAuthError((err as Error).message);
+    }
+  }
+
+  useEffect(() => {
+    if (window.location.pathname !== "/auth/callback") return;
+    if (callbackStarted.current) return;
+    callbackStarted.current = true;
+    setCallbackState("running");
+
+    const params = new URLSearchParams(window.location.search);
+    const oauthError = params.get("error") ?? "";
+    const code = params.get("code") ?? "";
+    const returnedState = params.get("state") ?? "";
+    const verifier = sessionStorage.getItem(SSO_VERIFIER_KEY) ?? "";
+    const expectedState = sessionStorage.getItem(SSO_STATE_KEY) ?? "";
+    sessionStorage.removeItem(SSO_VERIFIER_KEY);
+    sessionStorage.removeItem(SSO_STATE_KEY);
+    window.history.replaceState({}, "", "/");
+
+    if (oauthError === "access_denied") {
+      setDenied(true);
+      setAuthError("当前账号未开通 Trae 签到应用访问权限");
+      setCallbackState("failed");
+      return;
+    }
+    if (!code || !verifier || !expectedState || returnedState !== expectedState) {
+      setAuthError("登录回调参数无效，请重新登录");
+      setCallbackState("failed");
+      return;
+    }
+
+    (async () => {
+      try {
+        const result = await api.ssoCallback(code, verifier);
+        setTokensFromResponse(result);
+        autoLoginStarted.current = false;
+        setEmail(result.email || result.name || result.sub);
+        setAuthed(true);
+        setLoading(true);
+        setCallbackState("idle");
+      } catch (err) {
+        setAuthError((err as Error).message);
+        setCallbackState("failed");
+      }
+    })();
   }, []);
 
   useEffect(() => {
-    if (!token) return;
+    if (authed) {
+      autoLoginStarted.current = false;
+      return;
+    }
+    if (callbackState !== "idle") return;
+    if (denied || loggingOutRef.current) return;
+    if (window.location.pathname === "/auth/callback") return;
+    if (autoLoginStarted.current) return;
+    autoLoginStarted.current = true;
+    void startSsoLogin();
+  }, [authed, callbackState, denied]);
+
+  useEffect(() => {
+    if (!authed) return;
     let cancelled = false;
     (async () => {
       try {
-        const me = await api.me(token);
+        const me = await api.me();
         if (cancelled) return;
-        setEmail(me.email);
-      } catch {
-        if (!cancelled) logout();
-        return;
-      }
-      try {
-        await loadAll(token);
+        setEmail(me.email || me.name || me.sub);
+        const [accountList, taskList, runList] = await Promise.all([
+          api.accounts(),
+          api.tasks(),
+          api.runs(),
+        ]);
+        if (cancelled) return;
+        setAccounts(accountList);
+        setTasks(taskList);
+        setRuns(runList);
       } catch (err) {
-        if (!cancelled) setError((err as Error).message);
+        if (!cancelled) handleAuthError(err);
       } finally {
-        if (!cancelled) setReady(true);
+        if (!cancelled) setLoading(false);
       }
     })();
     return () => {
       cancelled = true;
     };
-  }, [token, loadAll, logout]);
+  }, [authed, handleAuthError]);
 
   useEffect(() => {
-    if (!token) return;
+    if (!authed) return;
     const timer = window.setInterval(() => {
       api
-        .runs(token)
+        .runs()
         .then(setRuns)
-        .catch(() => undefined);
+        .catch(handleAuthError);
     }, 20000);
     return () => window.clearInterval(timer);
-  }, [token]);
+  }, [authed, handleAuthError]);
 
   useEffect(() => {
     if (accounts.length === 0) {
@@ -249,11 +292,10 @@ export default function App() {
 
   async function handleAccount(event: FormEvent) {
     event.preventDefault();
-    if (!token) return;
     setError("");
     setAccBusy(true);
     try {
-      const account = await api.createAccount(token, {
+      const account = await api.createAccount({
         label: accLabel.trim(),
         token: accToken.trim(),
         device_id: accDevice.trim(),
@@ -268,29 +310,27 @@ export default function App() {
       setAccTraeUser("");
       flash("账号已加密保存");
     } catch (err) {
-      setError((err as Error).message);
+      handleAuthError(err);
     } finally {
       setAccBusy(false);
     }
   }
 
   async function removeAccount(account: Account) {
-    if (!token) return;
     if (!window.confirm(`删除账号「${account.label}」及其任务？`)) return;
     setError("");
     try {
-      await api.deleteAccount(token, account.id);
+      await api.deleteAccount(account.id);
       setAccounts((previous) => previous.filter((item) => item.id !== account.id));
       setTasks((previous) => previous.filter((item) => item.account_id !== account.id));
       flash("账号已删除");
     } catch (err) {
-      setError((err as Error).message);
+      handleAuthError(err);
     }
   }
 
   async function handleTask(event: FormEvent) {
     event.preventDefault();
-    if (!token) return;
     const [hour, minute] = taskTime.split(":").map(Number);
     if (Number.isNaN(hour) || Number.isNaN(minute)) {
       setError("执行时间格式不正确");
@@ -303,7 +343,7 @@ export default function App() {
     setError("");
     setTaskBusy(true);
     try {
-      const task = await api.createTask(token, {
+      const task = await api.createTask({
         account_id: taskAccount,
         name: taskName.trim(),
         hour,
@@ -318,48 +358,45 @@ export default function App() {
       setTasks((previous) => [task, ...previous]);
       flash("任务已创建");
     } catch (err) {
-      setError((err as Error).message);
+      handleAuthError(err);
     } finally {
       setTaskBusy(false);
     }
   }
 
   async function toggleTask(task: Task) {
-    if (!token) return;
     setError("");
     try {
-      const updated = await api.toggleTask(token, task.id, !task.enabled);
+      const updated = await api.toggleTask(task.id, !task.enabled);
       setTasks((previous) =>
         previous.map((item) => (item.id === updated.id ? updated : item)),
       );
     } catch (err) {
-      setError((err as Error).message);
+      handleAuthError(err);
     }
   }
 
   async function runNow(task: Task) {
-    if (!token) return;
     setError("");
     try {
-      await api.runNow(token, task.id);
+      await api.runNow(task.id);
       flash("已加入执行队列，稍后刷新记录");
       window.setTimeout(() => {
-        api.runs(token).then(setRuns).catch(() => undefined);
+        api.runs().then(setRuns).catch(() => undefined);
       }, 16000);
     } catch (err) {
-      setError((err as Error).message);
+      handleAuthError(err);
     }
   }
 
   async function removeTask(task: Task) {
-    if (!token) return;
     if (!window.confirm(`删除任务「${task.name}」？`)) return;
     setError("");
     try {
-      await api.deleteTask(token, task.id);
+      await api.deleteTask(task.id);
       setTasks((previous) => previous.filter((item) => item.id !== task.id));
     } catch (err) {
-      setError((err as Error).message);
+      handleAuthError(err);
     }
   }
 
@@ -367,11 +404,25 @@ export default function App() {
     return <div className="auth-wrap muted">正在完成统一登录…</div>;
   }
 
-  if (!ready) {
-    return <div className="centered muted">加载中…</div>;
+  if (denied) {
+    return (
+      <div className="auth-wrap">
+        <div className="auth-card">
+          <h1>Trae 签到控制台</h1>
+          <p className="muted">多账号、独立时间、邮件通知</p>
+          <div className="alert">{authError || "当前账号未开通 Trae 签到应用访问权限"}</div>
+          <p className="muted small">
+            请返回 AIMS 统一门户，或联系管理员为当前账号开通签到应用访问权限。
+          </p>
+          <button type="button" onClick={() => void goPortal()}>
+            返回 AIMS 门户
+          </button>
+        </div>
+      </div>
+    );
   }
 
-  if (!token) {
+  if (!authed) {
     return (
       <div className="auth-wrap">
         <div className="auth-card">
@@ -381,12 +432,16 @@ export default function App() {
           <p className="muted small">
             {ssoBusy ? "正在跳转 AIMS 统一门户…" : "使用 AIMS 统一账号登录，无需在此单独注册。"}
           </p>
-          <button type="button" onClick={startSsoLogin} disabled={ssoBusy}>
+          <button type="button" onClick={() => void startSsoLogin()} disabled={ssoBusy}>
             {ssoBusy ? "正在跳转…" : "使用统一账号登录"}
           </button>
         </div>
       </div>
     );
+  }
+
+  if (loading) {
+    return <div className="centered muted">加载中…</div>;
   }
 
   return (
@@ -396,7 +451,7 @@ export default function App() {
           <div className="brand">Trae 签到控制台</div>
           <div className="muted small">{email}</div>
         </div>
-        <button className="ghost" onClick={ssoLogout}>
+        <button className="ghost" onClick={() => void ssoLogout()}>
           退出
         </button>
       </header>
@@ -430,7 +485,7 @@ export default function App() {
                     <span className={`chip ${account.status === "active" ? "ok" : "bad"}`}>
                       {account.status === "active" ? "有效" : "已失效"}
                     </span>
-                    <button className="danger-link" onClick={() => removeAccount(account)}>
+                    <button className="danger-link" onClick={() => void removeAccount(account)}>
                       删除
                     </button>
                   </div>
@@ -522,13 +577,13 @@ export default function App() {
                     </div>
                   </div>
                   <div className="item-actions">
-                    <button className="ghost small" onClick={() => toggleTask(task)}>
+                    <button className="ghost small" onClick={() => void toggleTask(task)}>
                       {task.enabled ? "暂停" : "启用"}
                     </button>
-                    <button className="ghost small" onClick={() => runNow(task)}>
+                    <button className="ghost small" onClick={() => void runNow(task)}>
                       立即执行
                     </button>
-                    <button className="danger-link" onClick={() => removeTask(task)}>
+                    <button className="danger-link" onClick={() => void removeTask(task)}>
                       删除
                     </button>
                   </div>
@@ -591,7 +646,7 @@ export default function App() {
           <h2>执行记录</h2>
           <button
             className="ghost small"
-            onClick={() => token && api.runs(token).then(setRuns).catch(() => undefined)}
+            onClick={() => api.runs().then(setRuns).catch(handleAuthError)}
           >
             刷新
           </button>

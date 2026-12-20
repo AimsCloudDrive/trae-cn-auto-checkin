@@ -1,9 +1,11 @@
+use crate::audit::{self, AuditEvent, RequestMeta};
 use crate::auth::AuthUser;
 use crate::error::ApiError;
 use crate::models::{now_ms, Task, TaskInput, TaskView, ToggleInput, TraeAccount};
 use crate::scheduler;
 use crate::state::AppState;
 use axum::extract::{Extension, Path, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use futures::TryStreamExt;
 use mongodb::bson::{doc, Bson};
@@ -69,6 +71,36 @@ async fn validate(
     })
 }
 
+async fn enqueue_task_event(
+    state: &AppState,
+    headers: &HeaderMap,
+    user: &AuthUser,
+    action: &str,
+    task: &Task,
+    extra: serde_json::Value,
+) {
+    let meta = RequestMeta::from_headers(headers);
+    let mut detail = json!({
+        "task_id": task.id,
+        "name": task.name,
+        "hour": task.hour,
+        "minute": task.minute,
+        "timezone": task.timezone,
+        "enabled": task.enabled,
+    });
+    if let (Some(target), Some(extra)) = (detail.as_object_mut(), extra.as_object()) {
+        for (key, value) in extra {
+            target.insert(key.clone(), value.clone());
+        }
+    }
+    let event = AuditEvent::new(action, "success")
+        .actor("user", Some(user.sso_sub.clone()))
+        .target("task", task.id.clone())
+        .detail(detail)
+        .meta(&meta);
+    audit::enqueue_best_effort(state, event).await;
+}
+
 pub async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
@@ -89,6 +121,7 @@ pub async fn list(
 pub async fn create(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
+    headers: HeaderMap,
     Json(input): Json<TaskInput>,
 ) -> Result<Json<TaskView>, ApiError> {
     let enabled = input.enabled.unwrap_or(true);
@@ -118,12 +151,22 @@ pub async fn create(
 
     let tasks: Collection<Task> = state.db.collection("tasks");
     tasks.insert_one(&task).await?;
+    enqueue_task_event(
+        &state,
+        &headers,
+        &user,
+        "task.create",
+        &task,
+        json!({ "account_id": task.account_id }),
+    )
+    .await;
     Ok(Json(TaskView::from(task)))
 }
 
 pub async fn update(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<TaskInput>,
 ) -> Result<Json<TaskView>, ApiError> {
@@ -162,12 +205,22 @@ pub async fn update(
         .find_one(doc! { "_id": &id, "user_id": &user.id })
         .await?
         .ok_or(ApiError::NotFound)?;
+    enqueue_task_event(
+        &state,
+        &headers,
+        &user,
+        "task.update",
+        &task,
+        json!({ "account_id": task.account_id }),
+    )
+    .await;
     Ok(Json(TaskView::from(task)))
 }
 
 pub async fn toggle(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     Json(input): Json<ToggleInput>,
 ) -> Result<Json<TaskView>, ApiError> {
@@ -201,12 +254,22 @@ pub async fn toggle(
         .find_one(doc! { "_id": &id, "user_id": &user.id })
         .await?
         .ok_or(ApiError::NotFound)?;
+    enqueue_task_event(
+        &state,
+        &headers,
+        &user,
+        "task.toggle",
+        &task,
+        json!({ "enabled": task.enabled }),
+    )
+    .await;
     Ok(Json(TaskView::from(task)))
 }
 
 pub async fn run_now(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let tasks: Collection<Task> = state.db.collection("tasks");
@@ -223,20 +286,48 @@ pub async fn run_now(
     if result.matched_count == 0 {
         return Err(ApiError::NotFound);
     }
+    if let Some(task) = tasks.find_one(doc! { "_id": &id, "user_id": &user.id }).await? {
+        enqueue_task_event(
+            &state,
+            &headers,
+            &user,
+            "task.run_now",
+            &task,
+            json!({ "trigger": "manual" }),
+        )
+        .await;
+    }
     Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let tasks: Collection<Task> = state.db.collection("tasks");
+    let task = tasks
+        .find_one(doc! { "_id": &id, "user_id": &user.id })
+        .await?;
     let result = tasks
         .delete_one(doc! { "_id": &id, "user_id": &user.id })
         .await?;
     if result.deleted_count == 0 {
         return Err(ApiError::NotFound);
+    }
+    if let Some(task) = task {
+        let meta = RequestMeta::from_headers(&headers);
+        let event = AuditEvent::new("task.delete", "success")
+            .actor("user", Some(user.sso_sub.clone()))
+            .target("task", task.id.clone())
+            .detail(json!({
+                "task_id": task.id,
+                "name": task.name,
+                "account_id": task.account_id,
+            }))
+            .meta(&meta);
+        audit::enqueue_best_effort(&state, event).await;
     }
     Ok(Json(json!({ "ok": true })))
 }

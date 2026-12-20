@@ -173,10 +173,26 @@ impl From<TaskRun> for RunView {
     }
 }
 
+#[derive(Debug, Clone, Deserialize, Serialize)]
+pub struct SsoUser {
+    pub sub: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub email: String,
+    #[serde(default)]
+    pub name: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct SsoCallbackInput {
     pub code: String,
     pub code_verifier: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SsoRefreshInput {
+    pub refresh_token: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -186,10 +202,30 @@ pub struct SsoConfigResponse {
     pub redirect_uri: String,
 }
 
+/// 返回给前端的门户令牌（前端仅保存在内存，不落 localStorage）。
 #[derive(Debug, Serialize)]
 pub struct AuthResponse {
-    pub token: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: i64,
     pub email: String,
+    pub name: String,
+    pub sub: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditOutbox {
+    #[serde(rename = "_id")]
+    pub id: String,
+    pub payload: serde_json::Value,
+    pub status: String,
+    pub attempts: i32,
+    pub next_retry_at: i64,
+    #[serde(default)]
+    pub last_error: Option<String>,
+    pub created_at: i64,
+    #[serde(default)]
+    pub sent_at: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]

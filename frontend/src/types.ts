@@ -39,8 +39,18 @@ export type Run = {
 };
 
 export type AuthResponse = {
-  token: string;
+  access_token: string;
+  refresh_token: string;
+  expires_in: number;
   email: string;
+  name: string;
+  sub: string;
+};
+
+export type MeResponse = {
+  sub: string;
+  email: string;
+  name: string | null;
 };
 
 export type SsoConfig = {

@@ -7,8 +7,6 @@ pub struct Config {
     pub bind_addr: String,
     pub mongodb_uri: String,
     pub mongodb_db: String,
-    pub jwt_secret: String,
-    pub jwt_ttl_hours: i64,
     pub credential_key: [u8; 32],
     pub cors_origin: Option<String>,
     pub trae_api_base: String,
@@ -65,16 +63,11 @@ impl Config {
             .parse::<u64>()
             .context("SCHEDULER_TICK_SECONDS 必须是数字")?
             .max(5);
-        let jwt_ttl_hours = optional("JWT_TTL_HOURS", "168")
-            .parse::<i64>()
-            .context("JWT_TTL_HOURS 必须是数字")?;
 
         Ok(Self {
             bind_addr: optional("BIND_ADDR", "0.0.0.0:8080"),
             mongodb_uri: optional("MONGODB_URI", "mongodb://localhost:27017"),
             mongodb_db: optional("MONGODB_DB", "trae_checkin"),
-            jwt_secret: required("JWT_SECRET")?,
-            jwt_ttl_hours,
             credential_key: parse_key(&credential_raw)?,
             cors_origin: env::var("CORS_ORIGIN")
                 .ok()

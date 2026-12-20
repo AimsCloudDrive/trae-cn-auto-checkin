@@ -1,13 +1,16 @@
+use crate::audit::{self, AuditEvent, RequestMeta};
 use crate::auth::AuthUser;
 use crate::crypto;
 use crate::error::ApiError;
 use crate::models::{now_ms, AccountInput, AccountView, Task, TraeAccount};
 use crate::state::AppState;
 use axum::extract::{Extension, Path, State};
+use axum::http::HeaderMap;
 use axum::Json;
 use futures::TryStreamExt;
 use mongodb::bson::doc;
 use mongodb::Collection;
+use serde_json::json;
 use uuid::Uuid;
 
 /// 浏览器复制出来的 Cookie 常带 "Cookie:" 前缀和换行，这里统一整理成一行。
@@ -43,6 +46,7 @@ pub async fn list(
 pub async fn create(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
+    headers: HeaderMap,
     Json(input): Json<AccountInput>,
 ) -> Result<Json<AccountView>, ApiError> {
     let label = input.label.trim();
@@ -89,16 +93,41 @@ pub async fn create(
 
     let accounts: Collection<TraeAccount> = state.db.collection("accounts");
     accounts.insert_one(&account).await?;
+
+    let meta = RequestMeta::from_headers(&headers);
+    let event = AuditEvent::new("account.create", "success")
+        .actor("user", Some(user.sso_sub.clone()))
+        .target("account", account.id.clone())
+        .detail(json!({
+            "account_id": account.id,
+            "label": account.label,
+            "auth_type": account.auth_type,
+            "region": account.region,
+        }))
+        .meta(&meta);
+    audit::enqueue_best_effort(&state, event).await;
+
     Ok(Json(AccountView::from(account)))
 }
 
 pub async fn delete(
     State(state): State<AppState>,
     Extension(user): Extension<AuthUser>,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>, ApiError> {
     let accounts: Collection<TraeAccount> = state.db.collection("accounts");
     let task_collection: Collection<Task> = state.db.collection("tasks");
+
+    let account = accounts
+        .find_one(doc! { "_id": &id, "user_id": &user.id })
+        .await?;
+    let Some(account) = account else {
+        return Err(ApiError::NotFound);
+    };
+    let deleted_tasks = task_collection
+        .count_documents(doc! { "account_id": &id, "user_id": &user.id })
+        .await? as i64;
 
     let deleted = accounts
         .delete_one(doc! { "_id": &id, "user_id": &user.id })
@@ -111,5 +140,17 @@ pub async fn delete(
         .delete_many(doc! { "account_id": &id, "user_id": &user.id })
         .await?;
 
-    Ok(Json(serde_json::json!({ "ok": true })))
+    let meta = RequestMeta::from_headers(&headers);
+    let event = AuditEvent::new("account.delete", "success")
+        .actor("user", Some(user.sso_sub.clone()))
+        .target("account", id.clone())
+        .detail(json!({
+            "account_id": id,
+            "label": account.label,
+            "deleted_tasks": deleted_tasks,
+        }))
+        .meta(&meta);
+    audit::enqueue_best_effort(&state, event).await;
+
+    Ok(Json(json!({ "ok": true })))
 }
