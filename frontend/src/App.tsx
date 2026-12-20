@@ -27,6 +27,11 @@ function formatTime(ms?: number | null): string {
   return new Date(ms).toLocaleString("zh-CN", { hour12: false });
 }
 
+function formatBalance(value: number | null): string {
+  if (value === null || !Number.isFinite(value)) return "-";
+  return value.toFixed(2);
+}
+
 function statusText(status: string): string {
   if (status === "success") return "签到成功";
   if (status === "already") return "今日已签到";
@@ -778,7 +783,7 @@ export default function App() {
                       </span>
                     </td>
                     <td>{run.credits ?? "-"}</td>
-                    <td>{run.balance ?? "-"}</td>
+                    <td>{formatBalance(run.balance)}</td>
                     <td className="muted small nowrap">{emailText(run.email_status)}</td>
                     <td className="muted small ellipsis" title={run.message}>
                       {run.message}
