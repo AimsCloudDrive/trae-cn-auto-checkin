@@ -46,6 +46,16 @@ function emailText(status: string): string {
 const SSO_VERIFIER_KEY = "trae_checkin_sso_verifier";
 const SSO_STATE_KEY = "trae_checkin_sso_state";
 
+// Trae CN 客户端 storage.json 的默认位置，用于「自动获取」提示
+const TRAE_STORAGE_PATH = "%APPDATA%\\Trae CN\\User\\globalStorage\\storage.json";
+
+function isWindowsPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const nav = navigator as Navigator & { userAgentData?: { platform?: string } };
+  const hint = `${nav.userAgentData?.platform ?? ""} ${nav.platform ?? ""} ${nav.userAgent ?? ""}`.toLowerCase();
+  return hint.includes("win");
+}
+
 function base64Url(bytes: Uint8Array): string {
   let binary = "";
   bytes.forEach((byte) => {
@@ -90,12 +100,15 @@ export default function App() {
   const [notice, setNotice] = useState("");
 
   const [accLabel, setAccLabel] = useState("");
-  const [accAuthType, setAccAuthType] = useState<"cookie" | "jwt">("cookie");
+  const [accAuthType] = useState<"jwt">("jwt");
   const [accToken, setAccToken] = useState("");
   const [accDevice, setAccDevice] = useState("");
   const [accTraeUser, setAccTraeUser] = useState("");
   const [accRegion, setAccRegion] = useState("cn");
   const [accBusy, setAccBusy] = useState(false);
+  const [autoFilling, setAutoFilling] = useState(false);
+  const [isWindows] = useState(isWindowsPlatform);
+  const fileInput = useRef<HTMLInputElement>(null);
 
   const [taskName, setTaskName] = useState("每日签到");
   const [taskAccount, setTaskAccount] = useState("");
@@ -289,6 +302,55 @@ export default function App() {
       setTaskAccount(accounts[0].id);
     }
   }, [accounts, taskAccount]);
+
+  async function applyStorageFile(file: File) {
+    setError("");
+    setAutoFilling(true);
+    try {
+      const { parseStorageJson } = await import("./traeStorage");
+      const credentials = await parseStorageJson(await file.text());
+      setAccToken(credentials.token);
+      setAccTraeUser(credentials.userId);
+      setAccRegion(credentials.region);
+      if (credentials.deviceId) setAccDevice(credentials.deviceId);
+      if (!accLabel.trim()) setAccLabel("主账号");
+      flash("已从本地文件读取凭证并填入表单");
+    } catch (err) {
+      setError(`自动获取失败：${(err as Error).message}`);
+    } finally {
+      setAutoFilling(false);
+    }
+  }
+
+  async function openStoragePicker() {
+    // 优先使用 File System Access API，可定位到目标文件；不支持时回退普通 file input
+    const showPicker = (window as Window & {
+      showOpenFilePicker?: (options?: Record<string, unknown>) => Promise<Array<{ getFile: () => Promise<File> }>>;
+    }).showOpenFilePicker;
+    if (typeof showPicker === "function") {
+      try {
+        const handles = await showPicker({
+          multiple: false,
+          types: [{ description: "Trae storage.json", accept: { "application/json": [".json"] } }],
+        });
+        const handle = handles?.[0];
+        if (handle) {
+          await applyStorageFile(await handle.getFile());
+          return;
+        }
+      } catch (err) {
+        // 用户取消选择时直接返回，其他错误回退到普通文件选择框
+        if ((err as Error).name === "AbortError") return;
+      }
+    }
+    fileInput.current?.click();
+  }
+
+  function handleAutoFill(event: React.ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (file) void applyStorageFile(file);
+  }
 
   async function handleAccount(event: FormEvent) {
     event.preventDefault();
@@ -501,31 +563,45 @@ export default function App() {
               placeholder="备注名，例如：主账号"
               required
             />
-            <select
-              value={accAuthType}
-              onChange={(event) => setAccAuthType(event.target.value as "cookie" | "jwt")}
-            >
-              <option value="cookie">登录方式：网页 Cookie（推荐）</option>
-              <option value="jwt">登录方式：Cloud-IDE-JWT Token</option>
-            </select>
+            <div className="auth-row">
+              <select value={accAuthType} onChange={() => undefined}>
+                <option value="jwt">登录方式：Cloud-IDE-JWT Token</option>
+              </select>
+              {isWindows && (
+                <button
+                  type="button"
+                  className="link auto-fill"
+                  disabled={autoFilling}
+                  onClick={() => void openStoragePicker()}
+                >
+                  {autoFilling ? "读取中…" : "自动获取"}
+                </button>
+              )}
+            </div>
+            {isWindows && (
+              <div className="auth-hint">
+                自动获取请选择 TraeCN 客户端的 <code>{TRAE_STORAGE_PATH}</code>
+              </div>
+            )}
+            <input
+              ref={fileInput}
+              type="file"
+              accept=".json,application/json"
+              className="hidden-file"
+              onChange={handleAutoFill}
+            />
             <textarea
               value={accToken}
               onChange={(event) => setAccToken(event.target.value)}
-              placeholder={
-                accAuthType === "cookie"
-                  ? "粘贴浏览器 Cookie（含 X-Cloudide-Session 或 sessionid 即可）"
-                  : "Cloud-IDE-JWT token"
-              }
-              rows={accAuthType === "cookie" ? 4 : 3}
+              placeholder="Cloud-IDE-JWT token"
+              rows={3}
               required
             />
-            {accAuthType === "jwt" && (
-              <input
-                value={accDevice}
-                onChange={(event) => setAccDevice(event.target.value)}
-                placeholder="device_id（网页端取不到可留空）"
-              />
-            )}
+            <input
+              value={accDevice}
+              onChange={(event) => setAccDevice(event.target.value)}
+              placeholder="device_id（网页端取不到可留空）"
+            />
             <div className="row">
               <input
                 value={accTraeUser}

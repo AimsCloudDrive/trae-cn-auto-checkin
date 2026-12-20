@@ -249,6 +249,44 @@ button[type="submit"]:disabled {
   font-size: 13px;
 }
 
+.auth-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.auth-row select {
+  flex: 1;
+  min-width: 0;
+}
+
+.auto-fill {
+  flex: none;
+  white-space: nowrap;
+}
+
+.auto-fill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.auth-hint {
+  margin-top: -4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.auth-hint code {
+  font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  font-size: 11px;
+  word-break: break-all;
+}
+
+.hidden-file {
+  display: none;
+}
+
 .chip {
   display: inline-flex;
   align-items: center;
